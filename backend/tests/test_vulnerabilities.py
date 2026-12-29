@@ -270,6 +270,7 @@ def test_dedup_across_scans_timestamps_and_idempotent_reprocessing(client: TestC
     # Reprocessing same scan must be 100% idempotent
     res1_again = process_scan_alerts(db_session, s1.id)
     assert res1_again.vulnerabilities_created == 0
+    assert res1_again.vulnerabilities_updated == 0
     assert res1_again.detections_recorded == 0
     assert res1_again.skipped_existing_detections == 3
 
@@ -311,6 +312,10 @@ def test_cvss_extraction_never_fabricates_and_validates_vectors() -> None:
     # Missing CVSS stays None (never fabricated!)
     empty = extract_scanner_cvss({"name": "CSP Missing", "risk": "Medium"})
     assert empty.score is None and empty.vector is None
+
+    # Valid zero score (0.0) must be preserved, not treated as falsy/missing
+    zero = extract_scanner_cvss({"cvss_score": 0.0})
+    assert zero.score == 0.0 and zero.vector is None
 
     # Valid scanner vector extracts authoritative score
     vec = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
@@ -360,6 +365,23 @@ def test_risk_prioritization_explanation_factors() -> None:
     assert elevated.priority_score > no_extras.priority_score
     assert "Active exploit" in elevated.explanation
     assert "Critical customer PII breach" in elevated.explanation
+
+    # Negated phrasing must NOT falsely inflate exploitability/business-impact points
+    negated = calculate_risk_priority(
+        severity=VulnerabilitySeverity.MEDIUM,
+        cvss_score=None,
+        cvss_source=None,
+        asset_criticality=AssetCriticality.LOW,
+        exploitability_info="No active exploit; not high risk",
+        business_impact="Not critical, minimal internal impact",
+    )
+    assert negated.priority_score < elevated.priority_score
+    assert "Elevated" not in negated.explanation
+    assert "High (" not in negated.explanation
+
+
+def test_heartbleed_not_misclassified_as_authentication() -> None:
+    assert classify_vulnerability(plugin_id="10034") == VulnerabilityCategory.OTHER
 
 
 # --- 5. API, RBAC, Ownership, Verification & Manual Assessment Tests ---
@@ -458,3 +480,46 @@ def test_vulnerability_api_endpoints_rbac_verification_and_assessments(
 
     assessments = client.get(f"/api/v1/vulnerabilities/{sqli_id}/assessments", headers=admin_h)
     assert assessments.status_code == 200 and len(assessments.json()) == 2
+
+    # Additional query filters, LIKE wildcard escaping, and error codes
+    filtered = client.get(
+        "/api/v1/vulnerabilities",
+        params={
+            "asset_id": str(asset.id),
+            "confidence": "HIGH",
+            "verification_status": "FALSE_POSITIVE",
+        },
+        headers=owner_h,
+    )
+    assert filtered.status_code == 200 and filtered.json()["total"] == 1
+
+    wildcard = client.get("/api/v1/vulnerabilities", params={"search": "%"}, headers=owner_h)
+    assert wildcard.status_code == 200 and wildcard.json()["total"] == 0
+
+    assert client.get(f"/api/v1/vulnerabilities/{uuid.uuid4()}", headers=owner_h).status_code == 404
+    assert client.get("/api/v1/vulnerabilities/not-a-uuid", headers=owner_h).status_code == 422
+
+    # Reprocessing a non-COMPLETED scan returns 400
+    queued_scan = Scan(
+        asset_id=asset.id,
+        initiated_by=owner.id,
+        scan_type=ScanType.PASSIVE,
+        status=ScanStatus.QUEUED,
+        progress=0,
+        target_url_snapshot=asset.target_url,
+    )
+    db_session.add(queued_scan)
+    db_session.commit()
+    db_session.refresh(queued_scan)
+    bad_proc = client.post(f"/api/v1/scans/{queued_scan.id}/process", headers=owner_h)
+    assert bad_proc.status_code == 400
+    assert bad_proc.json()["error"]["code"] == "SCAN_NOT_COMPLETED"
+
+    # Reprocessing preserves scanner CVSS and manual assessments without duplicating detections
+    reproc = client.post(f"/api/v1/scans/{scan.id}/process", headers=owner_h)
+    assert reproc.status_code == 200
+    reproc_body = reproc.json()
+    assert reproc_body["vulnerabilities_created"] == 0
+    assert reproc_body["vulnerabilities_updated"] == 0
+    assert reproc_body["detections_recorded"] == 0
+    assert reproc_body["skipped_existing_detections"] == 2

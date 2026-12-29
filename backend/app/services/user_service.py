@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from app.models.user import User, UserRole
 from app.schemas.auth import UserUpdateRequest
 from app.security.password import hash_password, verify_password
+from app.services.audit_service import record_audit_event
 from app.services.auth_service import revoke_all_user_sessions
 from app.utils.exceptions import AppError
 
@@ -72,6 +73,15 @@ def update_user_role(db: Session, *, target_user_id: uuid.UUID, new_role: UserRo
     target.role = new_role
     db.commit()
     db.refresh(target)
+    record_audit_event(
+        db,
+        action="ADMIN_USER_ROLE_CHANGED",
+        entity_type="USER",
+        entity_id=target.id,
+        actor_user_id=actor.id,
+        description=f"Admin {actor.email} changed role of {target.email} to {new_role.value}.",
+        metadata={"new_role": new_role.value},
+    )
     logger.info("Admin user_id=%s updated role of user_id=%s to %s", actor.id, target.id, new_role.value)
     return target
 
@@ -94,6 +104,15 @@ def update_user_status(db: Session, *, target_user_id: uuid.UUID, is_active: boo
         revoke_all_user_sessions(db, target.id, commit=False)
     db.commit()
     db.refresh(target)
+    record_audit_event(
+        db,
+        action="ADMIN_USER_STATUS_CHANGED",
+        entity_type="USER",
+        entity_id=target.id,
+        actor_user_id=actor.id,
+        description=f"Admin {actor.email} set account {target.email} active={is_active}.",
+        metadata={"is_active": is_active},
+    )
 
     logger.info(
         "Admin user_id=%s set is_active=%s for user_id=%s", actor.id, is_active, target.id

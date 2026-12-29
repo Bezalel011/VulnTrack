@@ -2,6 +2,7 @@ import React from "react";
 import {
   AlertTriangle,
   CheckCircle2,
+  Cpu,
   Database,
   ExternalLink,
   Layers,
@@ -20,20 +21,23 @@ const PHASE_ROADMAP = [
   { phase: "Phase 1", name: "Setup, React, FastAPI, PostgreSQL & Docker", status: "Done" },
   { phase: "Phase 2", name: "Authentication, JWT, Argon2 & RBAC", status: "Done" },
   { phase: "Phase 3", name: "Asset Management & Target Allowlisting", status: "Done" },
-  { phase: "Phase 4", name: "OWASP ZAP Integration, Celery & Redis", status: "Active" },
-  { phase: "Phase 5", name: "Vulnerability Normalization, Dedup & CVSS", status: "Pending" },
-  { phase: "Phase 6", name: "Analytics Dashboard & Detailed Views", status: "Pending" },
-  { phase: "Phase 7", name: "Remediation Tracking & Rescan Verification", status: "Pending" },
-  { phase: "Phase 8", name: "PDF Reports, Notifications & Audit Logs", status: "Pending" },
-  { phase: "Phase 9", name: "Full Test Suite, Security Hardening & Docs", status: "Pending" },
+  { phase: "Phase 4", name: "OWASP ZAP Integration, Celery & Redis", status: "Done" },
+  { phase: "Phase 5", name: "Vulnerability Normalization, Dedup & CVSS", status: "Done" },
+  { phase: "Phase 6", name: "Analytics Dashboard & Detailed Views", status: "Done" },
+  { phase: "Phase 7", name: "Remediation Tracking & Rescan Verification", status: "Done" },
+  { phase: "Phase 8", name: "PDF Reports, Notifications & Audit Logs", status: "Done" },
+  { phase: "Phase 9", name: "Full Test Suite, Security Hardening & Docs", status: "Done" },
 ];
 
 export function SystemStatus() {
   const { loading, lastCheckedAt, api, readiness, refresh } = useSystemHealth();
 
   const dbData = readiness.data?.database;
+  const redisData = readiness.data?.redis;
   const dbStatus = loading ? "checking" : dbData?.status || "error";
-  const isHealthy = api.status === "ok" && dbStatus === "connected";
+  const redisStatus = loading ? "checking" : redisData?.status || "unknown";
+  const isHealthy = api.status === "ok" && dbStatus === "connected" && redisStatus === "connected";
+  const isCoreHealthy = api.status === "ok" && dbStatus === "connected";
 
   return (
     <div className="mx-auto max-w-6xl space-y-6">
@@ -44,8 +48,8 @@ export function SystemStatus() {
             System Connectivity &amp; Readiness
           </h2>
           <p className="mt-1 text-xs text-muted-foreground">
-            Live verification of communication between React (Vite), FastAPI (/api/v1), and
-            PostgreSQL.
+            Live verification of React (Vite), FastAPI (/api/v1), PostgreSQL, and Redis broker
+            health.
           </p>
         </div>
         <div className="flex items-center gap-2.5">
@@ -83,25 +87,30 @@ export function SystemStatus() {
           <div className="space-y-1">
             <p className="font-semibold">
               {isHealthy
-                ? "Full Phase 1 stack connectivity verified."
+                ? "Full VulnTrack stack connectivity verified (API, PostgreSQL & Redis)."
                 : api.status !== "ok"
                   ? "FastAPI backend is unreachable."
-                  : "React ↔ FastAPI verified, but PostgreSQL is currently unreachable."}
+                  : !isCoreHealthy
+                    ? "React ↔ FastAPI verified, but PostgreSQL is currently unreachable."
+                    : "Core API & PostgreSQL are ready, but Redis broker is currently unreachable."}
             </p>
             <p className="text-[11px] opacity-90">
               {isHealthy
-                ? "The React frontend successfully reached FastAPI, and FastAPI executed a live health query against PostgreSQL."
+                ? "The frontend successfully reached FastAPI, and live health probes confirmed PostgreSQL and Redis are responding normally."
                 : api.status !== "ok"
                   ? "Ensure the FastAPI server is running on port 8000 and check Vite proxy configuration."
-                  : dbData?.error ||
-                    "Start PostgreSQL (locally or via Docker Compose) and verify DATABASE_URL in backend/.env."}
+                  : !isCoreHealthy
+                    ? dbData?.error ||
+                      "Start PostgreSQL (locally or via Docker Compose) and verify DATABASE_URL in backend/.env."
+                    : redisData?.error ||
+                      "Start Redis and verify REDIS_URL so Celery background scanning jobs can execute."}
             </p>
           </div>
         </div>
       )}
 
       {/* Service Status Cards */}
-      <div className="grid gap-4 md:grid-cols-3">
+      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
         <StatusCard
           title="React Frontend"
           subtitle="Vite + Tailwind UI Shell"
@@ -155,6 +164,38 @@ export function SystemStatus() {
             },
           ]}
         />
+
+        <StatusCard
+          title="Redis Broker"
+          subtitle="Celery Queue & Backend"
+          icon={Cpu}
+          status={redisStatus}
+          details={[
+            { label: "Role", value: "Celery Broker / Results" },
+            {
+              label: "Latency",
+              value: redisData ? `${redisData.latency_ms} ms` : "—",
+            },
+            {
+              label: "Version",
+              value: redisData?.version || "—",
+              tone: redisData?.status === "connected" ? "ok" : undefined,
+            },
+            {
+              label: "Diagnostic",
+              value:
+                redisData?.status === "connected"
+                  ? "Responding to PING"
+                  : redisData?.error || "Awaiting readiness probe",
+              tone:
+                redisData?.status === "connected"
+                  ? "ok"
+                  : redisData?.error
+                    ? "error"
+                    : undefined,
+            },
+          ]}
+        />
       </div>
 
       {/* Development Roadmap */}
@@ -162,8 +203,7 @@ export function SystemStatus() {
         <CardHeader>
           <CardTitle>Implementation Roadmap</CardTitle>
           <CardDescription>
-            Modules are delivered sequentially. Unreleased navigation items remain locked until
-            their backend and database migrations are implemented and tested.
+            All nine VulnTrack platform phases are implemented, tested, and verified.
           </CardDescription>
         </CardHeader>
         <CardContent>

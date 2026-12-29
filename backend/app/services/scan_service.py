@@ -14,6 +14,7 @@ from app.models.user import User, UserRole
 from app.schemas.scan import ScanCreateRequest
 from app.security.target_validator import revalidate_target_before_scan
 from app.services.asset_service import get_asset_for_user
+from app.services.audit_service import record_audit_event
 from app.utils.config import get_settings
 from app.utils.exceptions import AppError
 from app.workers.celery_app import celery_app
@@ -128,6 +129,15 @@ def create_and_queue_scan(
             code="SCAN_QUEUE_UNAVAILABLE",
         ) from exc
 
+    record_audit_event(
+        db,
+        action="SCAN_STARTED",
+        entity_type="SCAN",
+        entity_id=scan.id,
+        actor_user_id=current_user.id,
+        description=f"Queued {payload.scan_type.value} scan on asset '{asset.name}'.",
+        metadata={"asset_id": str(asset.id), "scan_type": payload.scan_type.value},
+    )
     logger.info(
         "Queued scan id=%s asset_id=%s type=%s task_id=%s user_id=%s",
         scan.id,
@@ -202,6 +212,15 @@ def cancel_scan(db: Session, scan_id: uuid.UUID, current_user: User) -> Scan:
     db.add(scan)
     db.commit()
 
+    # Reconcile any pending remediation rescan verifications referencing this scan
+    try:
+        from app.services.remediation_service import reconcile_verifications_for_scan
+
+        reconcile_verifications_for_scan(db, scan.id)
+    except Exception:
+        db.rollback()
+        logger.exception("Failed to reconcile remediation verifications for cancelled scan_id=%s", scan.id)
+
     # Best-effort stop signals to ZAP and Celery
     zap = ZapClient()
     if spider_id:
@@ -214,5 +233,14 @@ def cancel_scan(db: Session, scan_id: uuid.UUID, current_user: User) -> Scan:
         except Exception as exc:
             logger.warning("Failed to revoke queued Celery task %s: %s", task_id, exc)
 
+    record_audit_event(
+        db,
+        action="SCAN_CANCELLED",
+        entity_type="SCAN",
+        entity_id=scan.id,
+        actor_user_id=current_user.id,
+        description=f"Cancelled scan {str(scan.id)[:8]}.",
+        metadata={"asset_id": str(scan.asset_id)},
+    )
     logger.info("Scan id=%s cancelled by user_id=%s", scan.id, current_user.id)
     return _load_scan(db, scan.id)

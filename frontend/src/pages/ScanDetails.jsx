@@ -237,12 +237,21 @@ export function ScanDetails() {
 
       {/* Raw OWASP ZAP Alerts Preview */}
       <Card>
-        <CardHeader>
-          <CardTitle>Raw Scanner Alerts Preview ({alerts.length})</CardTitle>
-          <CardDescription>
-            Original OWASP ZAP findings preserved verbatim. Full classification, deduplication, and
-            CVSS prioritization arrive in Phase 5.
-          </CardDescription>
+        <CardHeader className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <CardTitle>Raw Scanner Alerts Preview ({alerts.length})</CardTitle>
+            <CardDescription>
+              Original OWASP ZAP findings preserved verbatim for traceability.
+            </CardDescription>
+          </div>
+          {scan.status === "COMPLETED" ? (
+            <Link
+              to={`/vulnerabilities?scan_id=${scan.id}`}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-3 py-1.5 text-xs font-medium text-cyan-200 hover:bg-cyan-500/20"
+            >
+              View Deduplicated Findings
+            </Link>
+          ) : null}
         </CardHeader>
         <CardContent>
           {alerts.length === 0 ? (

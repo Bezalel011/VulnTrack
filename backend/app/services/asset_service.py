@@ -26,6 +26,7 @@ from app.security.target_validator import (
     ensure_target_can_be_authorized,
     validate_target_for_registration,
 )
+from app.services.audit_service import record_audit_event
 from app.utils.exceptions import AppError
 
 logger = logging.getLogger("vulntrack.assets")
@@ -112,6 +113,15 @@ def create_asset(db: Session, payload: AssetCreateRequest, current_user: User) -
             code="ASSET_ALREADY_EXISTS",
         ) from exc
 
+    record_audit_event(
+        db,
+        action="ASSET_CREATED",
+        entity_type="ASSET",
+        entity_id=asset.id,
+        actor_user_id=current_user.id,
+        description=f"Registered asset '{asset.name}' ({asset.target_url}).",
+        metadata={"environment": asset.environment.value, "criticality": asset.criticality.value},
+    )
     logger.info(
         "Asset registered id=%s owner_id=%s url=%s auth=PENDING",
         asset.id,
@@ -232,6 +242,15 @@ def update_asset(
             code="ASSET_ALREADY_EXISTS",
         ) from exc
 
+    record_audit_event(
+        db,
+        action="ASSET_UPDATED",
+        entity_type="ASSET",
+        entity_id=asset.id,
+        actor_user_id=current_user.id,
+        description=f"Updated asset '{asset.name}'.",
+        metadata={"fields_updated": sorted(fields), "authorization_status": asset.authorization_status.value},
+    )
     logger.info("Asset updated id=%s by user_id=%s", asset.id, current_user.id)
     return _load_asset(db, asset.id)
 
@@ -247,6 +266,15 @@ def update_asset_status(
     asset.is_active = is_active
     db.add(asset)
     db.commit()
+    record_audit_event(
+        db,
+        action="ASSET_STATUS_CHANGED",
+        entity_type="ASSET",
+        entity_id=asset.id,
+        actor_user_id=current_user.id,
+        description=f"Set asset '{asset.name}' active={is_active}.",
+        metadata={"is_active": is_active},
+    )
     logger.info(
         "Asset status updated id=%s is_active=%s by user_id=%s",
         asset.id,
@@ -284,6 +312,15 @@ def update_asset_authorization(
 
     db.add(asset)
     db.commit()
+    record_audit_event(
+        db,
+        action="ASSET_AUTHORIZATION_CHANGED",
+        entity_type="ASSET",
+        entity_id=asset.id,
+        actor_user_id=admin_user.id,
+        description=f"Set authorization for asset '{asset.name}' to {asset.authorization_status.value}.",
+        metadata={"authorization_status": asset.authorization_status.value},
+    )
     logger.info(
         "Asset authorization updated id=%s status=%s by admin_id=%s",
         asset.id,
@@ -296,6 +333,15 @@ def update_asset_authorization(
 def delete_asset(db: Session, asset_id: uuid.UUID, current_user: User) -> None:
     """Delete an asset after verifying ownership or ADMIN role."""
     asset = get_asset_for_user(db, asset_id, current_user)
+    asset_name = asset.name
     db.delete(asset)
     db.commit()
+    record_audit_event(
+        db,
+        action="ASSET_DELETED",
+        entity_type="ASSET",
+        entity_id=asset_id,
+        actor_user_id=current_user.id,
+        description=f"Deleted asset '{asset_name}'.",
+    )
     logger.info("Asset deleted id=%s by user_id=%s", asset_id, current_user.id)

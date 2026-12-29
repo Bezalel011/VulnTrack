@@ -19,7 +19,7 @@ class Settings(BaseSettings):
 
     # Application metadata
     app_name: str = "VulnTrack API"
-    app_version: str = "0.4.0"
+    app_version: str = "1.0.0"
     app_env: str = "development"
     debug: bool = False
     api_v1_prefix: str = "/api/v1"
@@ -66,6 +66,9 @@ class Settings(BaseSettings):
     scan_max_children: int = 10
     scan_active_rule_duration_mins: int = 2
     scan_allow_concurrent_per_asset: bool = False
+
+    # PDF Reporting (Phase 8)
+    reports_dir: str = "reports"
 
     @field_validator("app_env")
     @classmethod
@@ -129,6 +132,22 @@ class Settings(BaseSettings):
                 "JWT_SECRET_KEY environment variable must be set to at least 32 characters."
             )
         return secret
+
+    def validate_production_security(self) -> list[str]:
+        """Return security configuration violations when running in production mode."""
+        if not self.is_production:
+            return []
+        errors: list[str] = []
+        secret = self.jwt_secret_key.strip()
+        if not secret or len(secret) < 32:
+            errors.append("JWT_SECRET_KEY must be set to at least 32 characters in production.")
+        if self.debug:
+            errors.append("DEBUG must be false in production.")
+        if not self.cookie_secure:
+            errors.append("COOKIE_SECURE must be true in production.")
+        if any(origin == "*" for origin in self.cors_origin_list):
+            errors.append("CORS_ORIGINS must not contain wildcard '*' when credentials are enabled.")
+        return errors
 
 
 @lru_cache

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import {
   AlertCircle,
   Ban,
@@ -31,6 +31,7 @@ const PAGE_SIZE = 10;
 
 export function Scans() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
 
   const [items, setItems] = useState([]);
   const [total, setTotal] = useState(0);
@@ -39,8 +40,17 @@ export function Scans() {
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
 
-  const [scanTypeFilter, setScanTypeFilter] = useState("ALL");
-  const [statusFilter, setStatusFilter] = useState("ALL");
+  const [scanTypeFilter, setScanTypeFilter] = useState(
+    () => searchParams.get("scan_type") || "ALL"
+  );
+  const [statusFilter, setStatusFilter] = useState(() => searchParams.get("status") || "ALL");
+
+  // Keep local filter state synced when navigating between /scans and /scans?status=...
+  useEffect(() => {
+    setScanTypeFilter(searchParams.get("scan_type") || "ALL");
+    setStatusFilter(searchParams.get("status") || "ALL");
+    setPage(1);
+  }, [searchParams]);
   const [modalOpen, setModalOpen] = useState(false);
 
   const [zapHealth, setZapHealth] = useState({ status: "checking", version: null, error: null });

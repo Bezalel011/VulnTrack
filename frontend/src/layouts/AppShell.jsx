@@ -1,5 +1,5 @@
-import React from "react";
-import { NavLink, useNavigate } from "react-router-dom";
+import React, { useEffect, useState } from "react";
+import { Link, NavLink, useNavigate } from "react-router-dom";
 import {
   Activity,
   Bell,
@@ -19,23 +19,52 @@ import { cn } from "@/utils/cn";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { useAuth } from "@/contexts/AuthContext";
+import { fetchNotifications } from "@/services/notificationService";
 
 const NAV_ITEMS = [
   { label: "System Status", to: "/", icon: Activity, phase: "P1", active: true },
-  { label: "Dashboard", icon: LayoutDashboard, phase: "P6" },
+  { label: "Dashboard", to: "/dashboard", icon: LayoutDashboard, phase: "P6", active: true },
   { label: "Assets", to: "/assets", icon: Globe, phase: "P3", active: true },
   { label: "Scans", to: "/scans", icon: Radar, phase: "P4", active: true },
-  { label: "Vulnerabilities", icon: Bug, phase: "P5" },
-  { label: "Remediation", icon: ClipboardCheck, phase: "P7" },
-  { label: "Reports", icon: FileText, phase: "P8" },
-  { label: "Notifications", icon: Bell, phase: "P8" },
-  { label: "Audit Logs", icon: ScrollText, phase: "P8" },
+  { label: "Vulnerabilities", to: "/vulnerabilities", icon: Bug, phase: "P6", active: true },
+  { label: "Remediation", to: "/remediation", icon: ClipboardCheck, phase: "P7", active: true },
+  { label: "Reports", to: "/reports", icon: FileText, phase: "P8", active: true },
+  { label: "Notifications", to: "/notifications", icon: Bell, phase: "P8", active: true },
+  { label: "Audit Logs", to: "/audit-logs", icon: ScrollText, phase: "P8", active: true },
   { label: "Settings", to: "/settings", icon: Settings, phase: "P2", active: true },
 ];
 
 export function AppShell({ children }) {
   const { user, isAdmin, logout } = useAuth();
   const navigate = useNavigate();
+  const [unreadCount, setUnreadCount] = useState(0);
+
+  useEffect(() => {
+    if (!user) return undefined;
+    let active = true;
+    const loadUnread = () => {
+      fetchNotifications({ is_read: false, page: 1, page_size: 1 })
+        .then((data) => {
+          if (active) setUnreadCount(data.unread_count || 0);
+        })
+        .catch(() => {});
+    };
+    const handleUnreadEvent = (event) => {
+      if (active && typeof event?.detail?.unreadCount === "number") {
+        setUnreadCount(event.detail.unreadCount);
+      } else {
+        loadUnread();
+      }
+    };
+    loadUnread();
+    window.addEventListener("vulntrack:notifications-updated", handleUnreadEvent);
+    const timer = setInterval(loadUnread, 30000);
+    return () => {
+      active = false;
+      window.removeEventListener("vulntrack:notifications-updated", handleUnreadEvent);
+      clearInterval(timer);
+    };
+  }, [user]);
 
   async function handleLogout() {
     await logout();
@@ -83,9 +112,15 @@ export function AppShell({ children }) {
                     <Icon className="h-4 w-4 text-primary" />
                     {item.label}
                   </span>
-                  <Badge variant="info" className="px-1.5 py-0 text-[9px]">
-                    Live
-                  </Badge>
+                  {item.label === "Notifications" && unreadCount > 0 ? (
+                    <Badge variant="danger" className="px-1.5 py-0 text-[9px]">
+                      {unreadCount}
+                    </Badge>
+                  ) : (
+                    <Badge variant="info" className="px-1.5 py-0 text-[9px]">
+                      Live
+                    </Badge>
+                  )}
                 </NavLink>
               );
             }
@@ -150,7 +185,21 @@ export function AppShell({ children }) {
             </div>
           </div>
           <div className="flex items-center gap-2">
-            <Badge variant="info">Phase 4</Badge>
+            {user ? (
+              <Link
+                to="/notifications"
+                aria-label="Open notifications"
+                className="relative inline-flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-muted/50 text-muted-foreground hover:bg-accent hover:text-foreground"
+              >
+                <Bell className="h-4 w-4" />
+                {unreadCount > 0 ? (
+                  <span className="absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-rose-500 px-1 font-mono text-[9px] font-bold text-white">
+                    {unreadCount > 99 ? "99+" : unreadCount}
+                  </span>
+                ) : null}
+              </Link>
+            ) : null}
+            <Badge variant="info">Phase 9</Badge>
             <Badge variant="neutral" className="font-mono">
               API v1
             </Badge>

@@ -62,6 +62,7 @@ services:
       SCAN_TIMEOUT_SECONDS: ${SCAN_TIMEOUT_SECONDS:-300}
       SCAN_MAX_CONCURRENCY: ${SCAN_MAX_CONCURRENCY:-2}
       SCAN_RATE_LIMIT_RPS: ${SCAN_RATE_LIMIT_RPS:-5}
+      REPORTS_DIR: ${REPORTS_DIR:-reports}
     ports:
       - "${BACKEND_PORT:-8000}:8000"
     depends_on:
@@ -102,6 +103,7 @@ services:
       SCAN_TIMEOUT_SECONDS: ${SCAN_TIMEOUT_SECONDS:-300}
       SCAN_MAX_CONCURRENCY: ${SCAN_MAX_CONCURRENCY:-2}
       SCAN_RATE_LIMIT_RPS: ${SCAN_RATE_LIMIT_RPS:-5}
+      REPORTS_DIR: ${REPORTS_DIR:-reports}
     depends_on:
       postgres:
         condition: service_healthy

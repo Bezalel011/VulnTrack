@@ -1,4 +1,4 @@
-import { apiClient } from "@/services/api";
+import { apiClient, stripEmptyParams } from "@/services/api";
 
 export async function fetchZapHealth() {
   try {
@@ -18,13 +18,7 @@ export async function startScan({ asset_id, scan_type }) {
 }
 
 export async function fetchScans(params = {}) {
-  const cleanParams = {};
-  Object.entries(params).forEach(([key, value]) => {
-    if (value !== "" && value !== null && value !== undefined && value !== "ALL") {
-      cleanParams[key] = value;
-    }
-  });
-  const response = await apiClient.get("/scans", { params: cleanParams });
+  const response = await apiClient.get("/scans", { params: stripEmptyParams(params) });
   return response.data;
 }
 

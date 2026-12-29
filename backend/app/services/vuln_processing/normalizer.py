@@ -76,10 +76,15 @@ def _clean_text(value: Any, max_len: int | None = None) -> str | None:
     return text[:max_len] if max_len is not None else text
 
 
-def _clean_identifier(value: Any, max_len: int = 64) -> str | None:
-    """Normalize ZAP IDs such as cweid/wascid, treating '-1' or empty as unavailable."""
+def _clean_identifier(
+    value: Any,
+    max_len: int = 32,
+    *,
+    treat_zero_as_missing: bool = True,
+) -> str | None:
+    """Normalize ZAP IDs such as cweid/wascid, treating '-1', empty, or '0' as unavailable."""
     text = _clean_text(value, max_len)
-    if text is None or text in {"-1", "0"} and max_len == 32:
+    if text is None or text == "-1" or (treat_zero_as_missing and text == "0"):
         return None
     return text
 

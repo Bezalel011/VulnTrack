@@ -77,10 +77,7 @@ ZAP_PLUGIN_CATEGORY_MAP: dict[str, VulnerabilityCategory] = {
     "10112": VulnerabilityCategory.AUTHENTICATION,  # Session Management Response Identified
     "10113": VulnerabilityCategory.AUTHENTICATION,  # Verification Request Identified
     "10105": VulnerabilityCategory.AUTHENTICATION,  # Weak Authentication Method
-    "10034": VulnerabilityCategory.AUTHENTICATION,  # Heartbleed (skip -> auth? no, leave out)
 }
-# Ensure Heartbleed isn't misclassified under Authentication
-ZAP_PLUGIN_CATEGORY_MAP.pop("10034", None)
 
 # CWE fallback mapping (used only when pluginId is absent or unmapped)
 CWE_CATEGORY_MAP: dict[str, VulnerabilityCategory] = {

@@ -13,8 +13,11 @@ from sqlalchemy.orm import Session
 from app.database.session import SessionLocal
 from app.integrations.zap_client import ZapClient, ZapError
 from app.models.asset import Asset, AuthorizationStatus
+from app.models.remediation import RemediationVerification, RescanVerificationOutcome
 from app.models.scan import Scan, ScanAlert, ScanStatus, ScanType
+from app.models.vulnerability import Vulnerability
 from app.security.target_validator import revalidate_target_before_scan
+from urllib.parse import urlsplit
 from app.services.vuln_processing import process_scan_alerts
 from app.utils.config import get_settings
 from app.utils.exceptions import AppError
@@ -84,6 +87,55 @@ def _update_scan(db: Session, scan: Scan, **fields: Any) -> None:
 def _check_deadline(started_mono: float, timeout_seconds: int) -> None:
     if (time.monotonic() - started_mono) > timeout_seconds:
         raise TimeoutError(f"Scan exceeded maximum allowed duration of {timeout_seconds} seconds.")
+
+
+def _safe_reconcile_verifications(
+    db: Session,
+    scan_id: uuid.UUID,
+    *,
+    endpoint_results: dict[str, dict[str, str]] | None = None,
+) -> None:
+    """Reconcile pending remediation rescan verifications without corrupting scan state."""
+    try:
+        from app.services.remediation_service import reconcile_verifications_for_scan
+
+        reconcile_verifications_for_scan(db, scan_id, endpoint_results=endpoint_results)
+    except Exception:
+        db.rollback()
+        logger.exception("Remediation verification reconciliation failed for scan id=%s", scan_id)
+
+
+def _safe_notify_and_audit_scan(db: Session, scan: Scan, *, succeeded: bool, reason: str = "") -> None:
+    """Emit scan completion/failure audit + notification cleanly without failing the task."""
+    try:
+        from app.services.audit_service import record_audit_event
+        from app.services.notification_service import notify_scan_completed, notify_scan_failed
+
+        if succeeded:
+            notify_scan_completed(db, scan, commit=True)
+            record_audit_event(
+                db,
+                action="SCAN_COMPLETED",
+                entity_type="SCAN",
+                entity_id=scan.id,
+                actor_user_id=scan.initiated_by,
+                description=f"Scan {str(scan.id)[:8]} completed with {scan.alerts_count} raw alert(s).",
+                metadata={"alerts_count": scan.alerts_count, "scan_type": scan.scan_type.value},
+            )
+        else:
+            notify_scan_failed(db, scan, reason, commit=True)
+            record_audit_event(
+                db,
+                action="SCAN_FAILED",
+                entity_type="SCAN",
+                entity_id=scan.id,
+                actor_user_id=scan.initiated_by,
+                description=f"Scan {str(scan.id)[:8]} failed ({scan.status.value}): {reason[:200]}",
+                metadata={"status": scan.status.value, "scan_type": scan.scan_type.value},
+            )
+    except Exception:
+        db.rollback()
+        logger.exception("Failed to emit scan notification/audit for scan id=%s", scan.id)
 
 
 @celery_app.task(bind=True, name="vulntrack.run_scan_task")
@@ -156,6 +208,63 @@ def run_scan_task(self, scan_id_str: str) -> dict[str, Any]:
 
         # Step 1: Seed target & bounded spider discovery inside scoped context
         zap.access_url(target.normalized_url)
+        endpoint_results: dict[str, dict[str, str]] = {
+            target.normalized_url: {"status": "accessed", "detail": "root target seeded"}
+        }
+
+        # If this scan is verifying remediation task(s), explicitly access each linked
+        # vulnerability's exact same-origin endpoint and record actual access results.
+        pending_verifications = (
+            db.query(RemediationVerification)
+            .filter(
+                RemediationVerification.scan_id == scan.id,
+                RemediationVerification.outcome == RescanVerificationOutcome.PENDING,
+            )
+            .all()
+        )
+        for ver in pending_verifications:
+            vuln = db.get(Vulnerability, ver.task.vulnerability_id) if ver.task else None
+            if vuln is None:
+                continue
+            for candidate in (vuln.affected_url, vuln.normalized_endpoint):
+                if not candidate or candidate in endpoint_results:
+                    continue
+                try:
+                    parts = urlsplit(candidate)
+                    cand_port = parts.port
+                except ValueError:
+                    endpoint_results[candidate] = {"status": "skipped", "detail": "invalid URL"}
+                    continue
+                default_port = 443 if parts.scheme.lower() == "https" else 80
+                cand_origin = (
+                    f"{parts.scheme.lower()}://{(parts.hostname or '').lower()}"
+                    if cand_port is None or cand_port == default_port
+                    else f"{parts.scheme.lower()}://{(parts.hostname or '').lower()}:{cand_port}"
+                )
+                if cand_origin != target.canonical_origin:
+                    endpoint_results[candidate] = {
+                        "status": "skipped_cross_origin",
+                        "detail": "origin does not match authorized target",
+                    }
+                    continue
+                try:
+                    zap.access_url(candidate)
+                    endpoint_results[candidate] = {
+                        "status": "accessed",
+                        "detail": "requested via OWASP ZAP",
+                    }
+                except ZapError as access_exc:
+                    logger.warning(
+                        "Rescan endpoint access failed for scan_id=%s url=%s: %s",
+                        scan.id,
+                        candidate,
+                        access_exc,
+                    )
+                    endpoint_results[candidate] = {
+                        "status": "failed",
+                        "detail": str(access_exc),
+                    }
+
         spider_id = zap.start_spider(
             target.normalized_url,
             context_name=context_name,
@@ -247,6 +356,10 @@ def run_scan_task(self, scan_id_str: str) -> dict[str, Any]:
             db.rollback()
             logger.exception("Vulnerability processing failed for completed scan id=%s", scan_id_str)
 
+        # Reconcile pending remediation rescan verifications & detect regressions.
+        _safe_reconcile_verifications(db, scan.id, endpoint_results=endpoint_results)
+        _safe_notify_and_audit_scan(db, scan, succeeded=True)
+
         logger.info("Scan id=%s completed cleanly (alerts=%d)", scan_id_str, saved_count)
         return {"status": ScanStatus.COMPLETED.value, "scan_id": scan_id_str, "alerts_count": saved_count}
 
@@ -265,6 +378,10 @@ def run_scan_task(self, scan_id_str: str) -> dict[str, Any]:
                 completed_at=_utc_now(),
                 error_message="Scan exceeded the configured timeout limit and was stopped.",
             )
+            _safe_reconcile_verifications(db, scan.id)
+            _safe_notify_and_audit_scan(
+                db, scan, succeeded=False, reason="Scan exceeded configured timeout limit."
+            )
         return {"status": ScanStatus.TIMED_OUT.value, "scan_id": scan_id_str}
 
     except (ZapError, AppError) as exc:
@@ -279,6 +396,8 @@ def run_scan_task(self, scan_id_str: str) -> dict[str, Any]:
                 completed_at=_utc_now(),
                 error_message=safe_msg,
             )
+            _safe_reconcile_verifications(db, scan.id)
+            _safe_notify_and_audit_scan(db, scan, succeeded=False, reason=safe_msg)
         return {"status": ScanStatus.FAILED.value, "scan_id": scan_id_str, "error": safe_msg}
 
     except Exception:
@@ -291,6 +410,10 @@ def run_scan_task(self, scan_id_str: str) -> dict[str, Any]:
                 status=ScanStatus.FAILED,
                 completed_at=_utc_now(),
                 error_message="An unexpected scanner worker error occurred.",
+            )
+            _safe_reconcile_verifications(db, scan.id)
+            _safe_notify_and_audit_scan(
+                db, scan, succeeded=False, reason="Unexpected scanner worker error."
             )
         return {"status": ScanStatus.FAILED.value, "scan_id": scan_id_str}
 

@@ -78,6 +78,17 @@ apiClient.interceptors.response.use(
 export const API_DOCS_URL =
   import.meta.env.VITE_API_DOCS_URL || "http://127.0.0.1:8000/docs";
 
+/** Strip empty, nullish, and sentinel "ALL" filter values before sending query params. */
+export function stripEmptyParams(params = {}) {
+  const cleanParams = {};
+  Object.entries(params).forEach(([key, value]) => {
+    if (value !== "" && value !== null && value !== undefined && value !== "ALL") {
+      cleanParams[key] = value;
+    }
+  });
+  return cleanParams;
+}
+
 /** Extract a safe, user-friendly error message from FastAPI JSON responses. */
 export function extractApiError(error, fallback = "Something went wrong. Please try again.") {
   const errObj = error?.response?.data?.error;

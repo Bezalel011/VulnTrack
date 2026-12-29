@@ -11,13 +11,13 @@ describe("SystemStatus", () => {
     vi.clearAllMocks();
   });
 
-  it("displays healthy banner when FastAPI and PostgreSQL are connected", async () => {
+  it("displays healthy banner and PostgreSQL + Redis cards when connected", async () => {
     healthService.fetchLiveness.mockResolvedValue({
       status: "ok",
       service: "VulnTrack API",
-      version: "0.1.0",
+      version: "1.0.0",
       environment: "development",
-      timestamp: "2026-12-22T09:00:00Z",
+      timestamp: "2026-12-29T09:00:00Z",
     });
     healthService.fetchReadiness.mockResolvedValue({
       httpStatus: 200,
@@ -27,7 +27,13 @@ describe("SystemStatus", () => {
           status: "connected",
           dialect: "postgresql",
           latency_ms: 2.4,
-          version: "PostgreSQL 16.4",
+          version: "PostgreSQL 16.16",
+          error: null,
+        },
+        redis: {
+          status: "connected",
+          latency_ms: 1.2,
+          version: "Redis 7.4.12",
           error: null,
         },
       },
@@ -36,19 +42,23 @@ describe("SystemStatus", () => {
     render(<SystemStatus />);
 
     await waitFor(() => {
-      expect(screen.getByText(/Full Phase 1 stack connectivity verified/i)).toBeInTheDocument();
+      expect(
+        screen.getByText(/Full VulnTrack stack connectivity verified/i)
+      ).toBeInTheDocument();
     });
-    expect(screen.getByText("PostgreSQL 16.4")).toBeInTheDocument();
-    expect(screen.getByText("Connected")).toBeInTheDocument();
+    expect(screen.getByText("PostgreSQL 16.16")).toBeInTheDocument();
+    expect(screen.getByText("Redis 7.4.12")).toBeInTheDocument();
+    expect(screen.getByText("Responding to PING")).toBeInTheDocument();
+    expect(screen.getAllByText("Connected").length).toBeGreaterThanOrEqual(2);
   });
 
   it("displays degraded state when PostgreSQL is disconnected", async () => {
     healthService.fetchLiveness.mockResolvedValue({
       status: "ok",
       service: "VulnTrack API",
-      version: "0.1.0",
+      version: "1.0.0",
       environment: "development",
-      timestamp: "2026-12-22T09:00:00Z",
+      timestamp: "2026-12-29T09:00:00Z",
     });
     healthService.fetchReadiness.mockResolvedValue({
       httpStatus: 503,
@@ -60,6 +70,12 @@ describe("SystemStatus", () => {
           latency_ms: 1.5,
           version: null,
           error: "PostgreSQL connection refused.",
+        },
+        redis: {
+          status: "connected",
+          latency_ms: 0.9,
+          version: "Redis 7.4.12",
+          error: null,
         },
       },
     });
@@ -73,5 +89,43 @@ describe("SystemStatus", () => {
     });
     expect(screen.getByText("Disconnected")).toBeInTheDocument();
     expect(screen.getAllByText("PostgreSQL connection refused.").length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("displays Redis warning when core DB is ready but Redis is unreachable", async () => {
+    healthService.fetchLiveness.mockResolvedValue({
+      status: "ok",
+      service: "VulnTrack API",
+      version: "1.0.0",
+      environment: "development",
+      timestamp: "2026-12-29T09:00:00Z",
+    });
+    healthService.fetchReadiness.mockResolvedValue({
+      httpStatus: 200,
+      data: {
+        status: "ready",
+        database: {
+          status: "connected",
+          dialect: "postgresql",
+          latency_ms: 2.0,
+          version: "PostgreSQL 16.16",
+          error: null,
+        },
+        redis: {
+          status: "disconnected",
+          latency_ms: 2001.0,
+          version: null,
+          error: "Redis connection failed.",
+        },
+      },
+    });
+
+    render(<SystemStatus />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(/Redis broker is currently unreachable/i)
+      ).toBeInTheDocument();
+    });
+    expect(screen.getAllByText("Redis connection failed.").length).toBeGreaterThanOrEqual(1);
   });
 });

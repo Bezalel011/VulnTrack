@@ -16,6 +16,7 @@ from app.schemas.auth import (
 from app.security.dependencies import get_current_user
 from app.security.jwt import clear_refresh_cookie, set_refresh_cookie
 from app.security.rate_limiter import limiter
+from app.services.audit_service import record_audit_event
 from app.services.auth_service import (
     authenticate_user,
     issue_session_tokens,
@@ -58,12 +59,37 @@ def login(
     payload: UserLoginRequest,
     db: Session = Depends(get_db),
 ) -> TokenResponse:
-    user = authenticate_user(db, payload.email, payload.password)
+    ip = request.client.host if request.client else None
+    ua = request.headers.get("user-agent")
+    try:
+        user = authenticate_user(db, payload.email, payload.password)
+    except AppError as exc:
+        record_audit_event(
+            db,
+            action="AUTH_LOGIN_FAILED",
+            entity_type="AUTH",
+            description=f"Failed login attempt for email '{payload.email.strip().lower()}'.",
+            metadata={"email": payload.email.strip().lower(), "reason_code": exc.code},
+            ip_address=ip,
+            user_agent=ua,
+        )
+        raise
     access_token, expires_in, raw_refresh, _ = issue_session_tokens(
         db,
         user,
-        user_agent=request.headers.get("user-agent"),
-        ip_address=request.client.host if request.client else None,
+        user_agent=ua,
+        ip_address=ip,
+    )
+    record_audit_event(
+        db,
+        action="AUTH_LOGIN_SUCCESS",
+        entity_type="AUTH",
+        entity_id=user.id,
+        actor_user_id=user.id,
+        description=f"User {user.email} signed in successfully.",
+        metadata={"role": user.role.value},
+        ip_address=ip,
+        user_agent=ua,
     )
     set_refresh_cookie(response, raw_refresh, get_settings())
     return TokenResponse(
@@ -117,7 +143,17 @@ def logout(
 ) -> MessageResponse:
     settings = get_settings()
     raw_refresh = request.cookies.get(settings.refresh_cookie_name)
-    revoke_refresh_token(db, raw_refresh)
+    revoked_user_id = revoke_refresh_token(db, raw_refresh)
+    record_audit_event(
+        db,
+        action="AUTH_LOGOUT",
+        entity_type="AUTH",
+        entity_id=revoked_user_id,
+        actor_user_id=revoked_user_id,
+        description="Session logout completed.",
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
     clear_refresh_cookie(response, settings)
     return MessageResponse(message="Successfully logged out.")
 

@@ -3,7 +3,7 @@
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.database.session import check_database_connection
@@ -21,6 +21,12 @@ logger = logging.getLogger("vulntrack.main")
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     """Startup and shutdown hooks."""
+    if settings.is_production:
+        violations = settings.validate_production_security()
+        if violations:
+            raise RuntimeError(
+                "Insecure production configuration detected: " + "; ".join(violations)
+            )
     logger.info(
         "Starting %s v%s (env=%s)",
         settings.app_name,
@@ -42,10 +48,12 @@ def create_app() -> FastAPI:
         title=settings.app_name,
         version=settings.app_version,
         description=(
-            "VulnTrack – Intelligent Vulnerability Management Platform API. "
-            "Includes health diagnostics (Phase 1), authentication/RBAC (Phase 2), "
-            "asset management & target authorization (Phase 3), OWASP ZAP scanning (Phase 4), "
-            "and vulnerability detection, classification, deduplication & CVSS risk assessment (Phase 5)."
+            "VulnTrack – Intelligent Vulnerability Management Platform API (Phases 1–9). "
+            "Covers health/readiness probes, Argon2id/JWT/RBAC authentication, asset management "
+            "and target authorization, OWASP ZAP automated scanning via Celery/Redis, "
+            "vulnerability normalization/deduplication/CVSS prioritization, dashboard analytics, "
+            "remediation tracking and rescan verification, ReportLab PDF reporting, "
+            "persistent notifications, and append-only audit logging."
         ),
         openapi_url=f"{settings.api_v1_prefix}/openapi.json",
         docs_url="/docs",
@@ -62,6 +70,19 @@ def create_app() -> FastAPI:
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
     )
+
+    @app.middleware("http")
+    async def add_security_headers(request: Request, call_next):
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        if settings.is_production:
+            response.headers.setdefault(
+                "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
+            )
+        return response
 
     register_exception_handlers(app)
 

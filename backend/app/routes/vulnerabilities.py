@@ -42,6 +42,7 @@ router = APIRouter(prefix="/vulnerabilities", tags=["Vulnerabilities"])
 )
 def get_vulnerabilities(
     asset_id: Optional[uuid.UUID] = Query(default=None),
+    scan_id: Optional[uuid.UUID] = Query(default=None),
     severity: Optional[VulnerabilitySeverity] = Query(default=None),
     category: Optional[VulnerabilityCategory] = Query(default=None),
     verification_status: Optional[VerificationStatus] = Query(default=None),
@@ -57,6 +58,7 @@ def get_vulnerabilities(
         db,
         current_user,
         asset_id=asset_id,
+        scan_id=scan_id,
         severity=severity,
         category=category,
         verification_status=verification_status,

@@ -225,15 +225,18 @@ def rotate_refresh_token(
     return user, access_token, expires_in, new_raw_refresh
 
 
-def revoke_refresh_token(db: Session, raw_refresh_token: str | None) -> None:
-    """Revoke a single refresh token on logout (idempotent)."""
+def revoke_refresh_token(db: Session, raw_refresh_token: str | None) -> uuid.UUID | None:
+    """Revoke a single refresh token on logout (idempotent) and return its user_id if found."""
     if not raw_refresh_token:
-        return
+        return None
     token_hash = hash_refresh_token(raw_refresh_token)
     stored = db.scalar(select(RefreshToken).where(RefreshToken.token_hash == token_hash))
-    if stored is not None and not stored.is_revoked:
+    if stored is None:
+        return None
+    if not stored.is_revoked:
         stored.revoked_at = datetime.now(timezone.utc)
         db.commit()
+    return stored.user_id
 
 
 def revoke_token_family(db: Session, family_id: uuid.UUID, *, now: datetime | None = None) -> None:

@@ -1,13 +1,7 @@
-import { apiClient } from "@/services/api";
+import { apiClient, stripEmptyParams } from "@/services/api";
 
 export async function fetchAssets(params = {}) {
-  const cleanParams = {};
-  Object.entries(params).forEach(([key, value]) => {
-    if (value !== "" && value !== null && value !== undefined && value !== "ALL") {
-      cleanParams[key] = value;
-    }
-  });
-  const response = await apiClient.get("/assets", { params: cleanParams });
+  const response = await apiClient.get("/assets", { params: stripEmptyParams(params) });
   return response.data;
 }
 

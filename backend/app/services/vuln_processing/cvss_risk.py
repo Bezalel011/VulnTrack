@@ -6,13 +6,15 @@ CRITICAL INVARIANTS:
   NOT official CVSS scores.
 """
 
+import re
 from dataclasses import dataclass
-from typing import Any
+from datetime import datetime, timezone
+from typing import Any, Iterable
 
 from cvss import CVSS3, CVSS3Error
 
 from app.models.asset import AssetCriticality
-from app.models.vulnerability import RiskPriority, VulnerabilitySeverity
+from app.models.vulnerability import AssessmentSource, RiskPriority, VulnerabilitySeverity
 from app.utils.exceptions import AppError
 
 _SEVERITY_BASE_WEIGHT: dict[VulnerabilitySeverity, int] = {
@@ -30,8 +32,65 @@ _CRITICALITY_MULTIPLIER: dict[AssetCriticality, float] = {
     AssetCriticality.LOW: 0.55,
 }
 
-_EXPLOIT_HIGH_TERMS = ("active exploit", "kev", "public exploit", "poc available", "in the wild", "high")
-_EXPLOIT_MED_TERMS = ("proof of concept", "functional", "medium", "possible")
+_EXPLOIT_HIGH_PATTERN = re.compile(
+    r"\b(?:active(?:ly)?\s+exploit(?:ed)?|kev|public\s+exploit|poc\s+available|in\s+the\s+wild|high\s+exploitability)\b",
+    re.IGNORECASE,
+)
+_EXPLOIT_MED_PATTERN = re.compile(
+    r"\b(?:proof\s+of\s+concept|functional\s+exploit|medium\s+exploitability|possible\s+exploit)\b",
+    re.IGNORECASE,
+)
+_EXPLOIT_NEGATED_PATTERN = re.compile(
+    r"\b(?:no|not|without|unlikely|none)\s+(?:\w+\s+){0,2}(?:active(?:ly)?\s+)?(?:exploit|exploited|poc|kev|risk)\b",
+    re.IGNORECASE,
+)
+_IMPACT_HIGH_PATTERN = re.compile(
+    r"\b(?:critical|severe|revenue|pii|compliance|breach)\b",
+    re.IGNORECASE,
+)
+_IMPACT_MED_PATTERN = re.compile(
+    r"\b(?:moderate|partial|internal)\b",
+    re.IGNORECASE,
+)
+_IMPACT_NEGATED_PATTERN = re.compile(
+    r"\b(?:no|not|low|minimal|none)\s+(?:\w+\s+){0,1}(?:critical|severe|revenue|pii|compliance|breach)\b",
+    re.IGNORECASE,
+)
+
+
+def to_utc(dt: datetime) -> datetime:
+    """Ensure a datetime is timezone-aware in UTC for safe cross-dialect comparison."""
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _first_present(payload: dict[str, Any], keys: tuple[str, ...]) -> Any:
+    """Return the first non-None, non-empty-string value (preserving numeric 0 / 0.0)."""
+    for key in keys:
+        value = payload.get(key)
+        if value is not None and value != "":
+            return value
+    return None
+
+
+def pick_effective_cvss(
+    *,
+    scanner_score: float | None,
+    scanner_vector: str | None,
+    scanner_source: AssessmentSource | None,
+    assessments: Iterable[Any],
+) -> tuple[float | None, str | None, str | None]:
+    """Return (score, vector, source) preferring scanner CVSS else latest MANUAL assessment."""
+    if scanner_score is not None:
+        src = scanner_source.value if scanner_source is not None else AssessmentSource.SCANNER.value
+        return scanner_score, scanner_vector, src
+
+    manuals = [a for a in assessments if getattr(a, "source", None) == AssessmentSource.MANUAL]
+    if manuals:
+        latest = max(manuals, key=lambda a: to_utc(a.assessed_at))
+        return latest.cvss_score, latest.cvss_vector, AssessmentSource.MANUAL.value
+    return None, None, None
 
 
 @dataclass(frozen=True)
@@ -132,16 +191,13 @@ def extract_scanner_cvss(raw_payload: dict[str, Any] | None) -> ScannerCvssResul
     if not isinstance(raw_payload, dict):
         return ScannerCvssResult(score=None, vector=None, version=None)
 
-    raw_vector = (
-        raw_payload.get("cvss_vector")
-        or raw_payload.get("cvssVector")
-        or raw_payload.get("cvss3_vector")
+    raw_vector = _first_present(
+        raw_payload,
+        ("cvss_vector", "cvssVector", "cvss3_vector"),
     )
-    raw_score = (
-        raw_payload.get("cvss_score")
-        or raw_payload.get("cvssScore")
-        or raw_payload.get("cvss3_score")
-        or raw_payload.get("cvss")
+    raw_score = _first_present(
+        raw_payload,
+        ("cvss_score", "cvssScore", "cvss3_score", "cvss"),
     )
 
     vector_str = str(raw_vector).strip() if raw_vector else None
@@ -194,31 +250,31 @@ def calculate_risk_priority(
 
     exploit_pts = 0
     if exploitability_info and exploitability_info.strip():
-        lower = exploitability_info.lower()
-        if any(term in lower for term in _EXPLOIT_HIGH_TERMS):
+        text = exploitability_info.strip()
+        if not _EXPLOIT_NEGATED_PATTERN.search(text) and _EXPLOIT_HIGH_PATTERN.search(text):
             exploit_pts = 10
-            exploit_label = f"Elevated ({exploitability_info.strip()[:80]}, +{exploit_pts} pts)"
-        elif any(term in lower for term in _EXPLOIT_MED_TERMS):
+            exploit_label = f"Elevated ({text[:80]}, +{exploit_pts} pts)"
+        elif not _EXPLOIT_NEGATED_PATTERN.search(text) and _EXPLOIT_MED_PATTERN.search(text):
             exploit_pts = 5
-            exploit_label = f"Moderate ({exploitability_info.strip()[:80]}, +{exploit_pts} pts)"
+            exploit_label = f"Moderate ({text[:80]}, +{exploit_pts} pts)"
         else:
             exploit_pts = 2
-            exploit_label = f"Noted ({exploitability_info.strip()[:80]}, +{exploit_pts} pts)"
+            exploit_label = f"Noted ({text[:80]}, +{exploit_pts} pts)"
     else:
         exploit_label = "Unavailable (+0 pts)"
 
     impact_pts = 0
     if business_impact and business_impact.strip():
-        lower = business_impact.lower()
-        if any(k in lower for k in ("critical", "severe", "revenue", "pii", "compliance", "breach")):
+        text = business_impact.strip()
+        if not _IMPACT_NEGATED_PATTERN.search(text) and _IMPACT_HIGH_PATTERN.search(text):
             impact_pts = 5
-            impact_label = f"High ({business_impact.strip()[:80]}, +{impact_pts} pts)"
-        elif any(k in lower for k in ("moderate", "partial", "internal")):
+            impact_label = f"High ({text[:80]}, +{impact_pts} pts)"
+        elif _IMPACT_MED_PATTERN.search(text):
             impact_pts = 2
-            impact_label = f"Moderate ({business_impact.strip()[:80]}, +{impact_pts} pts)"
+            impact_label = f"Moderate ({text[:80]}, +{impact_pts} pts)"
         else:
             impact_pts = 1
-            impact_label = f"Low/Noted ({business_impact.strip()[:80]}, +{impact_pts} pts)"
+            impact_label = f"Low/Noted ({text[:80]}, +{impact_pts} pts)"
     else:
         impact_label = "Unavailable (+0 pts)"
 

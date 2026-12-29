@@ -17,10 +17,14 @@ from app.models.vulnerability import (
     Vulnerability,
     VulnerabilityAssessment,
     VulnerabilityDetection,
+    VulnerabilitySeverity,
 )
+from app.services.audit_service import record_audit_event
+from app.services.notification_service import notify_critical_vulnerability
 from app.services.vuln_processing.cvss_risk import (
     calculate_risk_priority,
     extract_scanner_cvss,
+    to_utc,
 )
 from app.services.vuln_processing.normalizer import parse_raw_alert
 
@@ -157,9 +161,7 @@ def process_scan_alerts(db: Session, scan_id: uuid.UUID) -> ProcessingSummary:
     skipped_detections = 0
 
     for alert in alerts:
-        detected_at = alert.created_at or scan.completed_at or datetime.now(timezone.utc)
-        if detected_at.tzinfo is None:
-            detected_at = detected_at.replace(tzinfo=timezone.utc)
+        detected_at = to_utc(alert.created_at or scan.completed_at or datetime.now(timezone.utc))
 
         parsed = parse_raw_alert(
             asset_id=asset.id,
@@ -191,8 +193,21 @@ def process_scan_alerts(db: Session, scan_id: uuid.UUID) -> ProcessingSummary:
             scanner_cvss=scanner_cvss,
         )
 
+        changed = False
         if is_new:
             created_count += 1
+            if parsed.severity == VulnerabilitySeverity.CRITICAL:
+                notify_critical_vulnerability(db, asset=asset, vuln=vuln, scan_id=scan.id, commit=False)
+            record_audit_event(
+                db,
+                action="VULNERABILITY_DISCOVERED",
+                entity_type="VULNERABILITY",
+                entity_id=vuln.id,
+                actor_user_id=None,
+                description=f"Discovered {parsed.severity.value} finding '{parsed.title}' on '{asset.name}'.",
+                metadata={"severity": parsed.severity.value, "category": parsed.category.value, "scan_id": str(scan.id)},
+                commit=False,
+            )
             if scanner_cvss.score is not None:
                 db.add(
                     VulnerabilityAssessment(
@@ -207,35 +222,39 @@ def process_scan_alerts(db: Session, scan_id: uuid.UUID) -> ProcessingSummary:
                 )
         else:
             # Preserve first_detected_at; advance last_detected_at monotonically.
-            first_dt = vuln.first_detected_at
-            last_dt = vuln.last_detected_at
-            if first_dt.tzinfo is None:
-                first_dt = first_dt.replace(tzinfo=timezone.utc)
-            if last_dt.tzinfo is None:
-                last_dt = last_dt.replace(tzinfo=timezone.utc)
+            first_dt = to_utc(vuln.first_detected_at)
+            last_dt = to_utc(vuln.last_detected_at)
             if detected_at < first_dt:
                 vuln.first_detected_at = detected_at
+                changed = True
             if detected_at > last_dt:
                 vuln.last_detected_at = detected_at
+                changed = True
 
             # Preserve highest observed severity without erasing verification state
             if _SEVERITY_RANK[parsed.severity.value] > _SEVERITY_RANK[vuln.severity.value]:
                 vuln.severity = parsed.severity
                 vuln.original_risk = parsed.original_risk
+                changed = True
             # Fill missing descriptive fields if newly observed
             if not vuln.evidence and parsed.evidence:
                 vuln.evidence = parsed.evidence
+                changed = True
             if not vuln.remediation and parsed.remediation:
                 vuln.remediation = parsed.remediation
+                changed = True
             if not vuln.description and parsed.description:
                 vuln.description = parsed.description
+                changed = True
             if not vuln.reference_links and parsed.reference_links:
                 vuln.reference_links = parsed.reference_links
+                changed = True
             # Record scanner CVSS if previously absent on the vulnerability
             if vuln.cvss_score is None and scanner_cvss.score is not None:
                 vuln.cvss_score = scanner_cvss.score
                 vuln.cvss_vector = scanner_cvss.vector
                 vuln.cvss_source = AssessmentSource.SCANNER
+                changed = True
                 db.add(
                     VulnerabilityAssessment(
                         vulnerability_id=vuln.id,
@@ -258,10 +277,15 @@ def process_scan_alerts(db: Session, scan_id: uuid.UUID) -> ProcessingSummary:
                 exploitability_info=vuln.exploitability_info,
                 business_impact=vuln.business_impact,
             )
-            vuln.priority = priority_res.priority
-            vuln.priority_score = priority_res.priority_score
-            vuln.priority_explanation = priority_res.explanation
-            updated_count += 1
+            if (
+                vuln.priority != priority_res.priority
+                or vuln.priority_score != priority_res.priority_score
+                or vuln.priority_explanation != priority_res.explanation
+            ):
+                vuln.priority = priority_res.priority
+                vuln.priority_score = priority_res.priority_score
+                vuln.priority_explanation = priority_res.explanation
+                changed = True
 
         # Idempotent detection history record (unique per vuln + scan + scan_alert)
         det_exists = db.scalar(
@@ -292,10 +316,15 @@ def process_scan_alerts(db: Session, scan_id: uuid.UUID) -> ProcessingSummary:
                     )
                     db.flush()
                 detections_recorded += 1
+                if not is_new:
+                    changed = True
             except IntegrityError:
                 skipped_detections += 1
         else:
             skipped_detections += 1
+
+        if not is_new and changed:
+            updated_count += 1
 
     db.commit()
     summary = ProcessingSummary(
